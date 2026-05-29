@@ -5,10 +5,14 @@
 # Invokes Grok in non-interactive mode. All non-flag arguments (remaining
 # varargs) are joined with spaces and submitted as the chat prompt.
 #
+# By default, gr continues the most recent session for the current directory
+# (session-stateful). Use --new to start a clean session instead.
+#
 # Usage examples:
 #   gr review the code in src/
 #   gr -y "fix the failing tests and push"
-#   gr --continue "now implement the feature we planned"
+#   gr "now implement the feature we planned"   # continues previous session
+#   gr --new "start a brand new task from scratch"
 #   git diff | gr "write a commit message for this diff"
 #   gr --json -s my-task "analyze the architecture" | jq .
 #
@@ -38,7 +42,8 @@ Usage: gr [OPTIONS] <chat text...>
 
 Options (most are forwarded directly to grok):
   -y, --yolo, --always-approve   Auto-approve every tool call (YOLO / bypass)
-  -c, --continue                 Continue most recent session in this dir
+  -c, --continue                 Continue most recent session (now the default behavior)
+  -N, --new, --new-session       Start a fresh new session (do not continue previous)
   -r, --resume [SESSION_ID]      Resume session (latest if ID omitted)
   -s, --session-id <ID>          Named session (create or resume)
   -m, --model <MODEL>            Model ID (e.g. grok-build)
@@ -76,6 +81,8 @@ Environment:
 Examples:
   gr explain the architecture of this repo
   gr -y "refactor the parser to use a recursive descent approach"
+  gr "now continue with the implementation we discussed"   # continues prior session
+  gr --new "start a completely fresh task"
   gr --json -s "pr-review-123" "security audit of the diff" | jq -r .text
   cat /tmp/context.txt | gr "Summarize the key risks"
 EOF
@@ -87,6 +94,7 @@ prompt_parts=()
 grok_args=()
 dry_run=false
 stop_flag_parsing=false
+session_action="auto"  # auto | continue | resume | named | new  (auto => inject -c)
 
 while [[ $# -gt 0 ]]; do
   arg="$1"
@@ -123,11 +131,18 @@ while [[ $# -gt 0 ]]; do
       ;;
 
     -c|--continue)
+      session_action="continue"
       grok_args+=(-c)
       shift
       ;;
 
+    -N|--new|--new-session|--fresh|--fresh-session)
+      session_action="new"
+      shift
+      ;;
+
     -r|--resume)
+      session_action="resume"
       grok_args+=(-r)
       shift
       if [[ $# -gt 0 && "$1" != -* ]]; then
@@ -137,6 +152,7 @@ while [[ $# -gt 0 ]]; do
       ;;
 
     -s|--session-id|--session)
+      session_action="named"
       grok_args+=(-s)
       shift
       if [[ $# -gt 0 ]]; then
@@ -293,6 +309,12 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Default to continuing the most recent session for this directory (session-stateful by default).
+# Only skip this when the user explicitly chose a different session mode via -c/-r/-s/--new.
+if [[ "$session_action" == "auto" ]]; then
+  grok_args+=(-c)
+fi
 
 # --- Determine the prompt text ---
 

@@ -4,6 +4,8 @@ A tiny, convenient Bash wrapper for **non-interactive (headless) conversations w
 
 `gr` lets you send a prompt from the command line without launching the full TUI. All trailing arguments that aren't flags are joined together and sent as the prompt text to the `grok` CLI via its `-p` / `--single` headless mode.
 
+**By default, `gr` continues the most recent conversation/session for the current directory** (session-stateful behavior). Use `--new` (or `-N`) to start a completely fresh session instead.
+
 ## Why?
 
 - Quick one-off questions or tasks from your shell or scripts
@@ -46,14 +48,18 @@ Everything after the options (the "remaining varargs") is joined with spaces and
 ### Common Examples
 
 ```bash
-# Simple prompt
+# Simple prompt (continues the most recent session in this directory by default)
 gr explain how git rebase works
 
 # With YOLO mode (auto-approve all tool calls)
 gr -y "review this PR and fix any obvious bugs"
 
-# Continue the most recent session in the current directory
+# Continue explicitly (usually unnecessary — this is now the default)
 gr -c "now add the tests we discussed"
+
+# Start a completely fresh session (ignore any previous conversation)
+gr --new "start a brand new task from scratch"
+gr -N "another fresh session"
 
 # Named / resumable session + JSON output (great for scripting)
 gr --json -s my-feature-42 "update the design doc with the new constraints" | jq -r .text
@@ -76,7 +82,9 @@ gr --yolo -- "this sentence starts with a dash - no problem"
 | Flag                        | Description                                      |
 |-----------------------------|--------------------------------------------------|
 | `-y`, `--yolo`              | Auto-approve all tool executions                 |
-| `-c`, `--continue`          | Continue the most recent session in this dir     |
+| (default)                   | Continue the most recent session in this dir     |
+| `-c`, `--continue`          | Explicitly continue (usually redundant now)      |
+| `-N`, `--new`, `--new-session` | Start a fresh new session (do not continue)   |
 | `-r`, `--resume [ID]`       | Resume a specific session (or latest)            |
 | `-s`, `--session-id <ID>`   | Use/create a named persistent session            |
 | `-m`, `--model <MODEL>`     | Choose model (e.g. `grok-build`)                 |
@@ -96,13 +104,14 @@ All other flags are passed straight through to the underlying `grok` binary (see
 
 ## How It Works
 
-`gr` is a small, self-contained Bash script (~250 lines). It:
+`gr` is a small, self-contained Bash script (~260 lines). It:
 
 1. Parses known convenience flags and a generous set of headless flags.
-2. Collects every non-flag argument (plus anything after `--`) into the prompt.
-3. If no arguments are given and stdin is not a TTY, it reads the prompt from stdin.
-4. Executes `grok -p "<prompt>" [forwarded flags...]` (or the equivalent when using `--prompt-file` etc.).
-5. Uses `exec` so exit codes, signals, and stdin/stdout are passed through cleanly.
+2. By default injects `-c` (continue most recent session) unless `--new` / `-r` / `-s` / `-c` is explicitly used.
+3. Collects every non-flag argument (plus anything after `--`) into the prompt.
+4. If no arguments are given and stdin is not a TTY, it reads the prompt from stdin.
+5. Executes `grok -p "<prompt>" [forwarded flags...]` (or the equivalent when using `--prompt-file` etc.).
+6. Uses `exec` so exit codes, signals, and stdin/stdout are passed through cleanly.
 
 This means you get the full power (and safety model) of official Grok Build headless mode while enjoying a friendlier CLI for ad-hoc use.
 
@@ -141,4 +150,4 @@ MIT (or whatever the Grok Build distribution uses). Feel free to copy the script
 
 ---
 
-**v0.1.0** — Initial public release.
+**v0.2.0** — Session-continuing by default (`-c` no longer required). Added `-N/--new` to start a fresh session.
