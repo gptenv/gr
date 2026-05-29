@@ -1,0 +1,361 @@
+#!/usr/bin/env bash
+#
+# gr - Fast headless wrapper for Grok Build
+#
+# Invokes Grok in non-interactive mode. All non-flag arguments (remaining
+# varargs) are joined with spaces and submitted as the chat prompt.
+#
+# Usage examples:
+#   gr review the code in src/
+#   gr -y "fix the failing tests and push"
+#   gr --continue "now implement the feature we planned"
+#   git diff | gr "write a commit message for this diff"
+#   gr --json -s my-task "analyze the architecture" | jq .
+#
+
+set -euo pipefail
+
+GROK_BIN="${GROK_BIN:-grok}"
+
+# Locate grok binary if not in PATH
+if ! command -v "$GROK_BIN" >/dev/null 2>&1; then
+  if [[ -x "${HOME}/.grok/bin/grok" ]]; then
+    GROK_BIN="${HOME}/.grok/bin/grok"
+  else
+    echo "gr: error: 'grok' not found in PATH or ~/.grok/bin/grok" >&2
+    exit 127
+  fi
+fi
+
+usage() {
+  cat <<'EOF'
+gr - Quick non-interactive Grok Build (headless)
+
+Usage: gr [OPTIONS] <chat text...>
+
+  All remaining arguments after flags are joined with spaces to form the
+  prompt sent to Grok Build via headless mode (-p/--single).
+
+Options (most are forwarded directly to grok):
+  -y, --yolo, --always-approve   Auto-approve every tool call (YOLO / bypass)
+  -c, --continue                 Continue most recent session in this dir
+  -r, --resume [SESSION_ID]      Resume session (latest if ID omitted)
+  -s, --session-id <ID>          Named session (create or resume)
+  -m, --model <MODEL>            Model ID (e.g. grok-build)
+  --json                         Shorthand for --output-format json
+  -J, --streaming-json           Shorthand for --output-format streaming-json
+  --plain                        Force plain text output
+  --cwd <PATH>                   Working directory for the session
+  --rules <TEXT>                 Extra rules appended to system prompt
+  --max-turns <N>                Hard limit on agentic turns
+  --effort <LEVEL>               low | medium | high | xhigh | max
+  -f, --prompt-file <PATH>       Read initial prompt from file
+  --prompt-json <JSON>           Prompt as structured JSON content blocks
+  --verbatim                     Send the prompt text exactly as-is
+  --check, --self-verify         Append an automatic self-verification loop
+  --best-of-n <N>                Run the task N times in parallel, keep best
+  --no-subagents                 Disable spawning of sub-agents
+  --no-plan                      Disable plan mode
+  --no-memory                    Disable cross-session memory
+  --disable-web-search           Turn off web search/fetch tools
+  --allow <RULE>                 Add permission allow rule (repeatable)
+  --deny <RULE>                  Add permission deny rule (repeatable)
+  --tools <LIST>                 Allowlist of built-in tools (comma-separated)
+  --disallowed-tools <LIST>      Denylist of built-in tools (comma-separated)
+  --output-format <FMT>          plain | json | streaming-json
+  --dry-run, -n                  Print the grok command that would run; don't execute
+  --                             Stop parsing flags; treat everything after as prompt text
+  -h, --help                     Show this help and exit
+  -v, --version                  Print grok version and exit
+
+Any unrecognized flags are passed through to grok.
+
+Environment:
+  GROK_BIN   Override which grok binary to invoke (default: grok in PATH)
+
+Examples:
+  gr explain the architecture of this repo
+  gr -y "refactor the parser to use a recursive descent approach"
+  gr --json -s "pr-review-123" "security audit of the diff" | jq -r .text
+  cat /tmp/context.txt | gr "Summarize the key risks"
+EOF
+}
+
+# --- Argument parsing ---
+
+prompt_parts=()
+grok_args=()
+dry_run=false
+stop_flag_parsing=false
+
+while [[ $# -gt 0 ]]; do
+  arg="$1"
+
+  if $stop_flag_parsing; then
+    prompt_parts+=("$arg")
+    shift
+    continue
+  fi
+
+  case "$arg" in
+    --)
+      stop_flag_parsing=true
+      shift
+      ;;
+
+    -h|--help)
+      usage
+      exit 0
+      ;;
+
+    -v|--version)
+      exec "$GROK_BIN" --version
+      ;;
+
+    -n|--dry-run)
+      dry_run=true
+      shift
+      ;;
+
+    -y|--yolo|--always-approve)
+      grok_args+=(--always-approve)
+      shift
+      ;;
+
+    -c|--continue)
+      grok_args+=(-c)
+      shift
+      ;;
+
+    -r|--resume)
+      grok_args+=(-r)
+      shift
+      if [[ $# -gt 0 && "$1" != -* ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    -s|--session-id|--session)
+      grok_args+=(-s)
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    -m|--model)
+      grok_args+=(-m)
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    --json)
+      grok_args+=(--output-format json)
+      shift
+      ;;
+
+    -J|--streaming-json)
+      grok_args+=(--output-format streaming-json)
+      shift
+      ;;
+
+    --plain)
+      grok_args+=(--output-format plain)
+      shift
+      ;;
+
+    --cwd)
+      grok_args+=(--cwd)
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    --rules)
+      grok_args+=(--rules)
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    --max-turns)
+      grok_args+=(--max-turns)
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    --effort)
+      grok_args+=(--effort)
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    --output-format)
+      grok_args+=(--output-format)
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    -f|--prompt-file)
+      grok_args+=(--prompt-file)
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    --prompt-json)
+      grok_args+=(--prompt-json)
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    --verbatim)
+      grok_args+=(--verbatim)
+      shift
+      ;;
+
+    --check|--self-verify)
+      grok_args+=(--check)
+      shift
+      ;;
+
+    --best-of-n)
+      grok_args+=(--best-of-n)
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    --no-subagents|--no-plan|--no-memory|--disable-web-search|--no-alt-screen)
+      grok_args+=("$arg")
+      shift
+      ;;
+
+    --allow|--deny|--tools|--disallowed-tools|--permission-mode|--agent|--agents|--reasoning-effort|--sandbox|--system-prompt-override)
+      grok_args+=("$arg")
+      shift
+      if [[ $# -gt 0 ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    -p|--single)
+      # gr owns the prompt via trailing args; silently ignore -p/--single
+      # (and its value if present) so users don't accidentally double -p
+      shift
+      if [[ $# -gt 0 && "$1" != -* ]]; then
+        shift
+      fi
+      ;;
+
+    -*)
+      # Unknown flag: forward it. Greedily consume a following non-flag token as
+      # its value (helps with --worktree NAME, --agent foo, etc.). This can misfire
+      # for unknown *boolean* flags placed before prompt text; use -- to separate or
+      # put such flags after the prompt text in that case.
+      grok_args+=("$arg")
+      shift
+      if [[ $# -gt 0 && "$1" != -* ]]; then
+        grok_args+=("$1")
+        shift
+      fi
+      ;;
+
+    *)
+      prompt_parts+=("$arg")
+      shift
+      ;;
+  esac
+done
+
+# --- Determine the prompt text ---
+
+has_file_prompt=false
+for a in "${grok_args[@]:-}"; do
+  if [[ "$a" == "--prompt-file" || "$a" == "--prompt-json" ]]; then
+    has_file_prompt=true
+    break
+  fi
+done
+
+prompt=""
+use_devnull=false
+
+if [[ ${#prompt_parts[@]} -gt 0 ]]; then
+  # Varargs always win for chat text (per requirements)
+  prompt="${prompt_parts[*]}"
+elif $has_file_prompt; then
+  # Prompt will come from --prompt-file / --prompt-json; do not inject -p
+  prompt=""
+else
+  # No text args and no file prompt: try reading stdin
+  if [[ ! -t 0 ]]; then
+    prompt="$(cat)"
+    # trim leading/trailing whitespace; treat all-whitespace as empty
+    trimmed="${prompt#"${prompt%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    if [[ -z "$trimmed" ]]; then
+      echo "gr: error: empty prompt received on stdin" >&2
+      usage >&2
+      exit 1
+    fi
+    prompt="$trimmed"
+    use_devnull=true
+  else
+    echo "gr: error: no prompt text provided (no arguments and stdin is a tty)" >&2
+    echo "gr:        Provide chat text as arguments, pipe to stdin, or use --prompt-file." >&2
+    echo >&2
+    usage >&2
+    exit 1
+  fi
+fi
+
+# --- Build and execute the command ---
+
+final_args=()
+if [[ -n "$prompt" ]]; then
+  final_args+=( -p "$prompt" )
+fi
+if ((${#grok_args[@]} > 0)); then
+  final_args+=( "${grok_args[@]}" )
+fi
+
+if $dry_run; then
+  # Print a safely quoted representation
+  printf 'gr: would run:'
+  printf ' %q' "$GROK_BIN" "${final_args[@]}"
+  printf '\n'
+  exit 0
+fi
+
+if $use_devnull; then
+  exec "$GROK_BIN" "${final_args[@]}" < /dev/null
+else
+  exec "$GROK_BIN" "${final_args[@]}"
+fi
